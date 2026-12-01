@@ -25,15 +25,16 @@ local TRACERS        = { "Bottom", "Top", "Mouse" }
 -- palette
 --=============================================================
 local C = {
-    bg     = Color3.fromRGB(6, 9, 6),
-    panel  = Color3.fromRGB(11, 16, 11),
-    line   = Color3.fromRGB(28, 58, 32),
-    green  = Color3.fromRGB(57, 255, 20),
-    mid    = Color3.fromRGB(38, 150, 42),
-    dim    = Color3.fromRGB(88, 138, 92),
+    bg     = Color3.fromRGB(246, 247, 248),
+    panel  = Color3.fromRGB(255, 255, 255),
+    line   = Color3.fromRGB(226, 228, 231),
+    green  = Color3.fromRGB(45, 48, 219),   -- was terminal green; now the one accent color (sliders, fov ring, active states)
+    mid    = Color3.fromRGB(90, 96, 102),
+    dim    = Color3.fromRGB(134, 142, 150),
     amber  = Color3.fromRGB(255, 176, 0),
-    red    = Color3.fromRGB(255, 58, 58),
+    red    = Color3.fromRGB(220, 60, 60),
 }
+
 
 --=============================================================
 -- state
@@ -967,4 +968,4 @@ Players.PlayerRemoving:Connect(function(plr)
     end
 end)
 
-if getgenv then getgenv().UrbanSys = { unload = unload, config = S } end
+if getgenv then getgenv().UrbanSys = { unload = unload, config = S, gui = gui } end
