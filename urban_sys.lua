@@ -825,7 +825,7 @@ local function buildUI()
     end)
     if not ok then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 
-    local W, H = 268, 340
+    local W, H = 520, 300
 
     local main = Instance.new("Frame")
     main.Size = UDim2.new(0, W, 0, 0)
@@ -917,58 +917,51 @@ local function buildUI()
     close.ZIndex = 3
     close.Parent = header
 
-    -- tabs
-    local tabs = Instance.new("Frame")
-    tabs.Size = UDim2.new(1, 0, 0, 22)
-    tabs.Position = UDim2.new(0, 0, 0, 30)
-    tabs.BackgroundColor3 = C.panel
-    tabs.BorderSizePixel = 0
-    tabs.ZIndex = 2
-    tabs.Parent = main
-
-    local tabLayout = Instance.new("UIListLayout", tabs)
-    tabLayout.FillDirection = Enum.FillDirection.Horizontal
-    tabLayout.Padding = UDim.new(0, 2)
-
-    local pages = {}
-    local buttons = {}
-
-    local function switch(name)
-        for n, p in pairs(pages) do p.Visible = (n == name) end
-        for n, b in pairs(buttons) do
-            b.TextColor3 = (n == name) and C.green or C.dim
-            b.Text = (n == name) and ("[ " .. n .. " ]") or ("  " .. n .. "  ")
-        end
-    end
-
+    -- two-column layout: AIM and ESP sit side by side, both always visible, no tab switching
     local content = Instance.new("Frame")
-    content.Size = UDim2.new(1, 0, 1, -84)
-    content.Position = UDim2.new(0, 0, 0, 52)
+    content.Size = UDim2.new(1, 0, 1, -62)
+    content.Position = UDim2.new(0, 0, 0, 30)
     content.BackgroundTransparency = 1
     content.ZIndex = 2
     content.Parent = main
 
+    local colDivider = Instance.new("Frame")
+    colDivider.Size = UDim2.new(0, 1, 1, 0)
+    colDivider.Position = UDim2.new(0.5, 0, 0, 0)
+    colDivider.BackgroundColor3 = C.line
+    colDivider.BorderSizePixel = 0
+    colDivider.ZIndex = 3
+    colDivider.Parent = content
+
+    local headers = { AIM = "AIM", ESP = "ESP" }
+    local pages = {}
+    local colIndex = { AIM = 0, ESP = 1 }
+
     for _, name in ipairs({ "AIM", "ESP" }) do
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.new(0, 60, 1, 0)
-        b.BackgroundTransparency = 1
-        b.Font = Enum.Font.Code
-        b.TextSize = 11
-        b.Text = "  " .. name .. "  "
-        b.TextColor3 = C.dim
-        b.Parent = tabs
-        buttons[name] = b
-        b.MouseButton1Click:Connect(function() switch(name) end)
+        local col = colIndex[name]
+        local heading = Instance.new("TextLabel")
+        heading.Size = UDim2.new(0.5, col == 1 and -9 or -1, 0, 16)
+        heading.Position = UDim2.new(0.5 * col, col == 1 and 9 or 1, 0, 0)
+        heading.BackgroundTransparency = 1
+        heading.Font = Enum.Font.Code
+        heading.TextSize = 11
+        heading.TextColor3 = C.green
+        heading.TextXAlignment = Enum.TextXAlignment.Left
+        heading.Text = "[ " .. headers[name] .. " ]"
+        heading.ZIndex = 3
+        heading.Parent = content
 
         local page = Instance.new("ScrollingFrame")
-        page.Size = UDim2.new(1, 0, 1, 0)
+        page.Size = UDim2.new(0.5, col == 1 and -9 or -1, 1, -18)
+        page.Position = UDim2.new(0.5 * col, col == 1 and 9 or 1, 0, 18)
         page.BackgroundTransparency = 1
         page.BorderSizePixel = 0
         page.ScrollBarThickness = 2
         page.ScrollBarImageColor3 = C.line
         page.CanvasSize = UDim2.new(0, 0, 0, 0)
         page.AutomaticCanvasSize = Enum.AutomaticSize.Y
-        page.Visible = false
+        page.Visible = true
+        page.ZIndex = 2
         page.Parent = content
         pages[name] = page
 
@@ -1120,7 +1113,6 @@ local function buildUI()
         task.delay(0.2, function() if gui then gui.Enabled = false end end)
     end)
 
-    switch("AIM")
     return aimPaint
 end
 
