@@ -49,6 +49,16 @@ local C = {
     red    = Color3.fromRGB(220, 60, 60),
 }
 
+-- user-facing theme presets the colour-picker cycles through; C.green is the live accent
+-- mutated in place so every Drawing/UIObject reading off C repaints on the next tick/paint.
+local THEME_PRESETS = {
+    { name = "Indigo", accent = Color3.fromRGB(45, 48, 219) },
+    { name = "Green",  accent = Color3.fromRGB(46, 204, 113) },
+    { name = "Red",    accent = Color3.fromRGB(220, 60, 60) },
+    { name = "Amber",  accent = Color3.fromRGB(255, 176, 0) },
+    { name = "Cyan",   accent = Color3.fromRGB(0, 188, 212) },
+    { name = "Pink",   accent = Color3.fromRGB(233, 30, 99) },
+}
 
 --=============================================================
 -- state
@@ -71,10 +81,15 @@ local S = {
         snapline = false,
         headDot = false,
         offscreenArrow = false,
+        offscreenArrowRange = 150, -- studs; arrow only draws if the off-screen target is within this
         chamsFade = true,         -- box/fill dims when wallCheck would've hidden it, instead of hiding outright
         toolName = false,
         skeletonThickness = 1,
         headDotRadius = 3,
+    },
+    ui = {
+        themeIndex = 1,     -- index into THEME_PRESETS
+        hidden = false,     -- gui.Enabled mirror, persisted so a saved config reopens the way it was left
     },
 }
 
@@ -128,6 +143,7 @@ local function loadConfig()
         if not table.find(MODES, S.aim.mode) then S.aim.mode = "Silent" end
         if not table.find(TRACERS, S.esp.tracerFrom) then S.esp.tracerFrom = "Bottom" end
         if not table.find(BOX_STYLES, S.esp.boxStyle) then S.esp.boxStyle = "Full" end
+        if type(S.ui.themeIndex) ~= "number" or not THEME_PRESETS[S.ui.themeIndex] then S.ui.themeIndex = 1 end
     end)
 end
 
@@ -387,7 +403,8 @@ local function drawPlayer(plr, o)
     if not hrp then return hide(o) end
 
     local origin = Camera.CFrame.Position
-    if (hrp.Position - origin).Magnitude > S.esp.maxDistance then return hide(o) end
+    local dist = (hrp.Position - origin).Magnitude
+    if dist > S.esp.maxDistance then return hide(o) end
 
     local occluded = false
     if S.esp.wallCheck then
@@ -411,7 +428,9 @@ local function drawPlayer(plr, o)
         o.tracer.Visible = false; o.snap.Visible = false; o.headDot.Visible = false
         o.tool.Visible = false
 
-        if S.esp.offscreenArrow then
+        -- gate: arrow only draws for targets actually near the local player, so a full-map off-screen
+        -- enemy doesn't light up the chevron — only ones inside offscreenArrowRange studs do.
+        if S.esp.offscreenArrow and dist <= S.esp.offscreenArrowRange then
             local vp = Camera.ViewportSize
             local centreScreen = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
             local dir3 = (hrp.Position - origin)
@@ -498,7 +517,7 @@ local function drawPlayer(plr, o)
         o.dist.Visible = true
         o.dist.Color = colour
         o.dist.Size = S.esp.textSize - 2
-        o.dist.Text = tostring(math.floor((hrp.Position - origin).Magnitude)) .. "m"
+        o.dist.Text = tostring(math.floor(dist)) .. "m"
         o.dist.Position = Vector2.new(x + w * 0.5, y + h + 3)
     else o.dist.Visible = false end
 
@@ -627,6 +646,7 @@ local function tick()
     if ring then
         ring.Position = centre
         ring.Radius = S.aim.fov
+        ring.Color = C.green
         ring.Visible = S.aim.enabled and S.aim.useFOV and hooked
     end
 
@@ -651,6 +671,7 @@ end
 -- ui toolkit
 --=============================================================
 local gui, conns = nil, {}
+local repaintCallbacks = {} -- paint fns that read C.*, re-run on theme change
 
 local function bind(sig, fn)
     local c = sig:Connect(fn)
@@ -692,6 +713,7 @@ local function toggle(parent, text, get, set)
         end
     end
     paint()
+    table.insert(repaintCallbacks, paint)
 
     b.MouseButton1Click:Connect(function()
         set(not get())
@@ -712,7 +734,7 @@ local function cycle(parent, prefix, list, get, set)
     b.Parent = parent
 
     local function paint()
-        b.Text = prefix .. " > " .. string.upper(get()) .. "  <<"
+        b.Text = prefix .. " > " .. string.upper(tostring(get())) .. "  <<"
     end
     paint()
 
@@ -770,8 +792,11 @@ local function slider(parent, text, min, max, get, set, step)
         local v = clamp(get(), min, max)
         fill.Size = UDim2.new((v - min) / (max - min), 0, 1, 0)
         read.Text = tostring(v)
+        fill.BackgroundColor3 = C.green
+        read.TextColor3 = C.green
     end
     paint()
+    table.insert(repaintCallbacks, paint)
 
     local function apply(px)
         local w = track.AbsoluteSize.X
@@ -825,6 +850,8 @@ local function buildUI()
     end)
     if not ok then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 
+    gui.Enabled = not S.ui.hidden
+
     local W, H = 520, 300
 
     local main = Instance.new("Frame")
@@ -853,6 +880,7 @@ local function buildUI()
     scan.Parent = main
     local grid = Instance.new("UIListLayout", scan)
     grid.Padding = UDim.new(0, 2)
+    local scanLines = {}
     for _ = 1, math.floor(H / 3) do
         local l = Instance.new("Frame")
         l.Size = UDim2.new(1, 0, 0, 1)
@@ -860,6 +888,7 @@ local function buildUI()
         l.BackgroundTransparency = 0.93
         l.BorderSizePixel = 0
         l.Parent = scan
+        table.insert(scanLines, l)
     end
 
     local header = Instance.new("Frame")
@@ -933,7 +962,7 @@ local function buildUI()
     colDivider.ZIndex = 3
     colDivider.Parent = content
 
-    local headers = { AIM = "AIM", ESP = "ESP" }
+    local headers = { AIM = "AIM", ESP = "ESP", UI = "UI" }
     local pages = {}
     local colIndex = { AIM = 0, ESP = 1 }
 
@@ -950,6 +979,7 @@ local function buildUI()
         heading.Text = "[ " .. headers[name] .. " ]"
         heading.ZIndex = 3
         heading.Parent = content
+        table.insert(repaintCallbacks, function() heading.TextColor3 = C.green end)
 
         local page = Instance.new("ScrollingFrame")
         page.Size = UDim2.new(0.5, col == 1 and -9 or -1, 1, -18)
@@ -1022,6 +1052,7 @@ local function buildUI()
     cycle(espPage, "TRACER FROM", TRACERS, function() return S.esp.tracerFrom end, function(v) S.esp.tracerFrom = v end)
     toggle(espPage, "SNAPLINE", function() return S.esp.snapline end, function(v) S.esp.snapline = v end)
     toggle(espPage, "OFFSCREEN ARROW", function() return S.esp.offscreenArrow end, function(v) S.esp.offscreenArrow = v end)
+    slider(espPage, "ARROW RANGE", 25, 1000, function() return S.esp.offscreenArrowRange end, function(v) S.esp.offscreenArrowRange = v end, 5)
     divider(espPage)
 
     slider(espPage, "ESP RANGE", 50, 3000, function() return S.esp.maxDistance end, function(v) S.esp.maxDistance = v end, 10)
@@ -1034,6 +1065,29 @@ local function buildUI()
     toggle(espPage, "CHAMS FADE (SEE THRU WALLS)", function() return S.esp.chamsFade end, function(v) S.esp.chamsFade = v end)
     toggle(espPage, "TEAM CHECK", function() return S.esp.teamCheck end, function(v) S.esp.teamCheck = v end)
     toggle(espPage, "TEAM COLOURS", function() return S.esp.teamColor end, function(v) S.esp.teamColor = v end)
+
+    divider(espPage)
+    -- theme: cycles THEME_PRESETS, mutates C.green in place via setTheme (defined below after footer
+    -- so it can reach stroke/scanLines/title/cursor/ring/repaintCallbacks), bound after creation.
+    local themePaint = cycle(espPage, "THEME", (function()
+        local names = {}
+        for _, p in ipairs(THEME_PRESETS) do table.insert(names, p.name) end
+        return names
+    end)(), function() return THEME_PRESETS[S.ui.themeIndex].name end, function(name)
+        for i, p in ipairs(THEME_PRESETS) do
+            if p.name == name then
+                S.ui.themeIndex = i
+                C.green = p.accent
+                for _, cb in ipairs(repaintCallbacks) do cb() end
+                stroke.Color = C.green
+                title.TextColor3 = C.green
+                cursor.TextColor3 = C.green
+                for _, l in ipairs(scanLines) do l.BackgroundColor3 = C.green end
+                if ring then ring.Color = C.green end
+                break
+            end
+        end
+    end)
 
     -- footer
     statusLbl = Instance.new("TextLabel")
@@ -1065,6 +1119,20 @@ local function buildUI()
             pcall(getgenv().UrbanSys.unload)
         end
     end)
+
+    -- apply persisted theme now that every themed instance above exists
+    do
+        local preset = THEME_PRESETS[S.ui.themeIndex]
+        if preset then
+            C.green = preset.accent
+            for _, cb in ipairs(repaintCallbacks) do cb() end
+            stroke.Color = C.green
+            title.TextColor3 = C.green
+            cursor.TextColor3 = C.green
+            for _, l in ipairs(scanLines) do l.BackgroundColor3 = C.green end
+            if ring then ring.Color = C.green end
+        end
+    end
 
     -- drag
     local drag, dStart, fStart
@@ -1129,6 +1197,22 @@ local function buildUI()
     end
 
     close.MouseButton1Click:Connect(closeMenu)
+
+    -- full UI hide (distinct from the open/close tween above): RightControl instantly flips
+    -- gui.Enabled and persists S.ui.hidden so a reload keeps it hidden. Menu tween state (menuOpen)
+    -- is untouched — re-showing restores whatever open/closed state it was already in.
+    local function setHidden(v)
+        S.ui.hidden = v
+        gui.Enabled = not v
+        saveConfig()
+    end
+
+    bind(UserInputService.InputBegan, function(i, processed)
+        if processed then return end
+        if i.KeyCode == Enum.KeyCode.RightControl then
+            setHidden(not S.ui.hidden)
+        end
+    end)
 
     -- INSERT KEYBINDS, HOME toggles the whole menu open/closed
     bind(UserInputService.InputBegan, function(i, processed)
