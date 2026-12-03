@@ -742,6 +742,9 @@ local function toggle(parent, text, get, set)
     paint()
     table.insert(repaintCallbacks, paint)
 
+    b.MouseEnter:Connect(function() b.BackgroundTransparency = 0.92; b.BackgroundColor3 = C.green end)
+    b.MouseLeave:Connect(function() b.BackgroundTransparency = 1 end)
+
     b.MouseButton1Click:Connect(function()
         set(not get())
         paint()
@@ -1294,7 +1297,10 @@ end
 if getgenv and getgenv().UrbanSys then pcall(getgenv().UrbanSys.unload) end
 
 loadConfig()
-buildUI()
+local okBuild, errBuild = pcall(buildUI)
+if not okBuild then
+    warn("[URBAN.SYS] buildUI() failed: " .. tostring(errBuild))
+end
 renderConn = RunService.RenderStepped:Connect(tick)
 
 -- S.aim.enabled can come back true from a saved config; hooks are otherwise only installed
@@ -1503,4 +1509,7 @@ local function applySkin(gui)
 end
 
 
-applySkin(gui)
+local okSkin, errSkin = pcall(applySkin, gui)
+if not okSkin then
+    warn("[URBAN.SYS] applySkin() failed: " .. tostring(errSkin))
+end
