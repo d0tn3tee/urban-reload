@@ -78,8 +78,8 @@ local function applySkin(gui)
         return false
     end
 
-    local main = gui:FindFirstChildWhichIsA("Frame", true)
-    if not main then
+    local main = gui:FindFirstChildWhichIsA("Frame", false) -- direct child only; recursive search
+    if not main then                                         -- grabs nested scanline frame first
         warn("[URBAN.SYS WindUI skin] couldn't find root frame")
         return false
     end
