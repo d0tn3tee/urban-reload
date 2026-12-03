@@ -1,6 +1,6 @@
 --!nocheck
 --=====================================================================
---  URBAN.SYS  v3.1
+--  URBAN.SYS  v3.3
 --  silent aim / camera aim · esp suite · tabbed shell
 --  aim base: "Silent aim open source" by reflexscriptt
 --=====================================================================
@@ -37,6 +37,16 @@ local BONE_CHAINS = {
     { "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
     { "Torso", "Left Leg" }, { "Torso", "Right Leg" },
 }
+
+--=====================================================================
+-- re-exec guard
+--=====================================================================
+if getgenv then
+    local prev = getgenv().UrbanSys
+    if type(prev) == "table" and type(prev.unload) == "function" then
+        pcall(prev.unload)
+    end
+end
 
 local HAS_DRAWING = false
 if Drawing then
@@ -208,6 +218,19 @@ local function scheduleSave()
     end)
 end
 
+local function num(v, fallback)
+    v = tonumber(v)
+    if not v or v ~= v then return fallback end
+    return v
+end
+
+local function vec2Field(t)
+    if type(t) ~= "table" then return nil end
+    local x, y = tonumber(t[1]), tonumber(t[2])
+    if not x or not y or x ~= x or y ~= y then return nil end
+    return { x, y }
+end
+
 local function validate()
     for group, keys in pairs(LIMITS) do
         if S[group] then
@@ -226,8 +249,9 @@ local function validate()
     if not THEMES[S.ui.themeIndex] then S.ui.themeIndex = 1 end
     if not (Enum.KeyCode[S.ui.keys.aim]) then S.ui.keys.aim = "RightShift" end
     if not (Enum.KeyCode[S.ui.keys.menu]) then S.ui.keys.menu = "Insert" end
-    if type(S.ui.pos) ~= "table" then S.ui.pos = nil end
-    if type(S.ui.size) ~= "table" then S.ui.size = nil end
+    S.ui.pos = vec2Field(S.ui.pos)
+    S.ui.size = vec2Field(S.ui.size)
+    S.ui.scale = num(S.ui.scale, 1)
 end
 
 local function loadConfig()
@@ -396,7 +420,9 @@ end
 
 local function aimRay()
     local o = Camera.CFrame.Position
-    return Ray.new(o, (aimPoint() - o).Unit * 1000)
+    local d = aimPoint() - o
+    if d.Magnitude < 1e-4 then d = Camera.CFrame.LookVector end
+    return Ray.new(o, d.Unit * 1000)
 end
 
 local function acquire(now)
@@ -467,7 +493,7 @@ end
 -- solved once per frame so every namecall in that frame gets the same ray
 local function solveAim()
     cache.point = nil
-    if not cache.part then return end
+    if not cache.part or not cache.part.Parent then return end
 
     local origin = Camera.CFrame.Position
     local base = cache.part.Position + Vector3.new(0, S.aim.offset, 0)
@@ -661,6 +687,10 @@ local function drawPlayer(plr, o)
     local y = tp.Y
     if w < 2 or h < 4 then return hide(o) end
 
+    -- full reset each draw: every element below is opt-in, so anything toggled off
+    -- mid-session has to be cleared rather than left on its last visible frame
+    hide(o)
+
     local col = teamColour(plr)
 
     if S.esp.box and S.esp.boxStyle == "Full" then
@@ -784,11 +814,7 @@ local function drawPlayer(plr, o)
                     line.Thickness = S.esp.skeletonThickness
                     line.From = Vector2.new(a.X, a.Y)
                     line.To = Vector2.new(b.X, b.Y)
-                else
-                    line.Visible = false
                 end
-            else
-                line.Visible = false
             end
         end
     end
@@ -806,10 +832,17 @@ end
 
 local cameraConn
 
+-- hooks belong to the instance they were installed on, so the restore has to happen
+-- while Camera still points at the old one — reassigning first leaves the orphaned
+-- camera calling a nil origNamecall
 local function rebindCamera()
-    if not workspace.CurrentCamera then return end
-    Camera = workspace.CurrentCamera
+    local cam = workspace.CurrentCamera
+    if cam == Camera then return end
+    if S.aim.enabled then removeHooks() end
+    Camera = cam
+    cache.point, cache.part, cache.plr, cache.accepted = nil, nil, nil, false
     if ring then ring.Visible = false end
+    if cam and S.aim.enabled then installHooks() end
 end
 
 cameraConn = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(rebindCamera)
@@ -822,10 +855,11 @@ local fpsCounter = 0
 local phase = 0
 
 -- frame-rate independent: alpha = 1 − e^(−rate·dt), so 90 ms convergence means the
--- same thing at 60 and 240 fps. The angular cap scales the alpha down on big deltas
--- instead of clamping the result, which keeps the curve smooth through a flick.
+-- same thing at 60 and 240 fps. smooth scales the rate, 0.25 being the neutral point.
+-- The angular cap scales the alpha down on big deltas instead of clamping the result,
+-- which keeps the curve smooth through a flick.
 local function dampCamera(goal, dt)
-    local rate = 1000 / math.max(S.aim.convergence, 1)
+    local rate = (1000 / math.max(S.aim.convergence, 1)) * clamp(S.aim.smooth / 0.25, 0.02, 4)
     local alpha = 1 - math.exp(-rate * dt)
     local delta = Camera.CFrame.LookVector:Angle(goal.LookVector)
     if S.aim.maxTurn > 0 and delta > 1e-5 then
@@ -850,7 +884,10 @@ local function jitterOffset(dt)
 end
 
 local function render(dt)
-    if not Camera then return end
+    if not Camera then
+        rebindCamera()
+        if not Camera then return end
+    end
     frame = frame + 1
     fpsCounter = fpsCounter + 1
     local vp = Camera.ViewportSize
@@ -904,6 +941,7 @@ local pages = {}
 local swatchHost, swatchCount = nil, 0
 local dragState
 local menuOpen = true
+local keySwallowed = false
 
 local DEFAULT_HINT = "Insert — menu · aim key rebindable in SETTINGS"
 
@@ -920,6 +958,10 @@ local function New(cls, props, parent)
     end
     if parent then inst.Parent = parent end
     return inst
+end
+
+local function uiScale()
+    return clamp(num(S.ui.scale, 1), 0.8, 1.35)
 end
 
 local function corner(inst, r)
@@ -1187,6 +1229,7 @@ local function slider(parent, label, min, max, step, dp, get, set)
         local n = tonumber(box.Text)
         if n then set(clamp(round(n, step), min, max)) end
         paint()
+        task.defer(function() if box.Parent then paint() end end)
         scheduleSave()
     end)
 
@@ -1276,6 +1319,7 @@ local function keybind(parent, label, get, set)
 
     btn.MouseButton1Click:Connect(function()
         capturing = true
+        keySwallowed = false
         paint()
     end)
 
@@ -1284,6 +1328,7 @@ local function keybind(parent, label, get, set)
         if i.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if i.KeyCode == Enum.KeyCode.Unknown then return end
         capturing = false
+        keySwallowed = true
         set(i.KeyCode.Name)
         paint()
         scheduleSave()
@@ -1409,6 +1454,7 @@ local function setAim(v)
         aimStatusLbl.TextColor3 = v and C.ok or C.dim
     end
     if ring then ring.Visible = v and S.aim.useFOV end
+    scheduleSave()
 end
 
 local function setEsp(v)
@@ -1417,6 +1463,7 @@ local function setEsp(v)
         espStatusLbl.Text = v and "ACTIVE" or "IDLE"
         espStatusLbl.TextColor3 = v and C.ok or C.dim
     end
+    scheduleSave()
 end
 
 local function toggleMenu()
@@ -1450,6 +1497,7 @@ local function buildUI()
     end)
     if not parented then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
     gui.Enabled = not S.ui.hidden
+    menuOpen = not S.ui.hidden
 
     popupLayer = New("Frame", {
         Size = UDim2.new(1, 0, 1, 0),
@@ -1468,9 +1516,9 @@ local function buildUI()
     corner(root, UDim.new(0, 14))
     stroke(root, C.accent, 1, 0.72)
 
-    local scale = New("UIScale", { Scale = S.ui.scale }, root)
+    local scale = New("UIScale", { Scale = uiScale() }, root)
     paints[#paints + 1] = function()
-        scale.Scale = S.ui.scale
+        scale.Scale = uiScale()
         root.BackgroundColor3 = C.bg
         stroke(root, C.accent, 1, 0.72)
     end
@@ -1523,7 +1571,7 @@ local function buildUI()
         TextSize = 9,
         TextXAlignment = Enum.TextXAlignment.Left,
         TextColor3 = C.dim,
-        Text = "v3.1",
+        Text = "v3.3",
         Parent = header,
     })
     paints[#paints + 1] = function() ver.TextColor3 = C.dim end
@@ -1739,6 +1787,7 @@ local function buildUI()
 
     local conv = card(aim, "convergence")
     slider(conv, "CONVERGENCE ms", 20, 500, 5, 0, function() return S.aim.convergence end, function(v) S.aim.convergence = v end)
+    slider(conv, "SMOOTH x100", 2, 100, 1, 0, function() return math.floor(S.aim.smooth * 100) end, function(v) S.aim.smooth = v / 100 end)
     slider(conv, "MAX TURN deg/s", 0, 1440, 10, 0, function() return S.aim.maxTurn end, function(v) S.aim.maxTurn = v end)
     slider(conv, "JITTER x1000", 0, 300, 1, 0, function() return math.floor(S.aim.jitter * 1000) end, function(v) S.aim.jitter = v / 1000 end)
     select(conv, "JITTER MODE", JITTER_MODES, function() return S.aim.jitterMode end, function(v) S.aim.jitterMode = v end)
@@ -1900,7 +1949,7 @@ local function buildUI()
     keybind(keys, "AIM KEY", function() return S.ui.keys.aim end, function(v) S.ui.keys.aim = v end)
 
     local shell = card(sys, "shell")
-    slider(shell, "UI SCALE", 80, 135, 1, 0, function() return math.floor(S.ui.scale * 100) end, function(v)
+    slider(shell, "UI SCALE", 80, 135, 1, 0, function() return math.floor(uiScale() * 100) end, function(v)
         S.ui.scale = v / 100
     end)
     switch(shell, "NOTIFICATIONS", nil, function() return S.ui.notify end, function(v) S.ui.notify = v end)
@@ -1936,19 +1985,37 @@ local function buildUI()
         end
     end)
 
+    -- MouseMovement.Position is a per-frame delta, not a screen position — pointer-driven
+    -- geometry reads the real cursor and strips the GUI inset. Touch still reports absolute.
+    local function pointer(i)
+        if i.UserInputType == Enum.UserInputType.Touch then
+            return Vector2.new(i.Position.X, i.Position.Y)
+        end
+        local m = UserInputService:GetMouseLocation()
+        local inset = GuiService:GetGuiInset()
+        return Vector2.new(m.X - inset.X, m.Y - inset.Y)
+    end
+
     bind(UserInputService.InputChanged, function(i)
         if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+        if not (drag or resize or dragState) then return end
+        local pos = pointer(i)
+        local s = uiScale()
+
         if drag then
-            local p = Vector2.new(i.Position.X, i.Position.Y) - dragOffset
-            root.Position = UDim2.new(0, p.X, 0, p.Y)
+            local p = pos - dragOffset
+            root.Position = UDim2.new(0, p.X / s, 0, p.Y / s)
         elseif resize then
-            local d = Vector2.new(i.Position.X, i.Position.Y) - resizeStart
-            root.Size = UDim2.new(0, math.max(resizeSize.X + d.X, MIN_W), 0, math.max(resizeSize.Y + d.Y, MIN_H))
+            local d = pos - resizeStart
+            root.Size = UDim2.new(
+                0, math.max((resizeSize.X + d.X) / s, MIN_W),
+                0, math.max((resizeSize.Y + d.Y) / s, MIN_H)
+            )
         elseif dragState then
             local t = dragState.track
             local w = t.AbsoluteSize.X
             if w > 0 then
-                local p = clamp((i.Position.X - t.AbsolutePosition.X) / w, 0, 1)
+                local p = clamp((pos.X - t.AbsolutePosition.X) / w, 0, 1)
                 dragState.set(round(dragState.min + p * (dragState.max - dragState.min), dragState.step))
                 dragState.paint()
             end
@@ -1961,24 +2028,28 @@ local function buildUI()
             drag = false
             if S.ui.snap and Camera then
                 local vp = Camera.ViewportSize
+                local s = uiScale()
                 local p = root.AbsolutePosition
-                local s = root.AbsoluteSize
+                local sz = root.AbsoluteSize
                 local nx, ny = p.X, p.Y
-                if p.X < 16 then nx = 8 elseif p.X + s.X > vp.X - 16 then nx = vp.X - s.X - 8 end
-                if p.Y < 16 then ny = 8 elseif p.Y + s.Y > vp.Y - 16 then ny = vp.Y - s.Y - 8 end
+                if p.X < 16 then nx = 8 elseif p.X + sz.X > vp.X - 16 then nx = vp.X - sz.X - 8 end
+                if p.Y < 16 then ny = 8 elseif p.Y + sz.Y > vp.Y - 16 then ny = vp.Y - sz.Y - 8 end
                 if nx ~= p.X or ny ~= p.Y then
-                    TweenService:Create(root, TweenInfo.new(0.12), { Position = UDim2.new(0, nx, 0, ny) }):Play()
+                    TweenService:Create(root, TweenInfo.new(0.12), {
+                        Position = UDim2.new(0, nx / s, 0, ny / s),
+                    }):Play()
                 end
             end
             if S.ui.remember then
                 task.delay(0.15, function()
-                    S.ui.pos = { root.AbsolutePosition.X, root.AbsolutePosition.Y }
+                    if not root then return end
+                    S.ui.pos = { root.Position.X.Offset, root.Position.Y.Offset }
                     scheduleSave()
                 end)
             end
         elseif resize then
             resize = false
-            S.ui.size = { root.AbsoluteSize.X, root.AbsoluteSize.Y }
+            S.ui.size = { root.Size.X.Offset, root.Size.Y.Offset }
             scheduleSave()
         elseif dragState then
             dragState = nil
@@ -1988,11 +2059,13 @@ local function buildUI()
 
     bind(UserInputService.InputBegan, function(i, processed)
         if i.UserInputType == Enum.UserInputType.MouseButton1 and popupLayer and #popupLayer:GetChildren() > 0 then
-            local mouse = UserInputService:GetMouseLocation()
+            local m = UserInputService:GetMouseLocation()
+            local inset = GuiService:GetGuiInset()
+            local mx, my = m.X - inset.X, m.Y - inset.Y
             local inside = false
             for _, c in ipairs(popupLayer:GetChildren()) do
                 local p, s = c.AbsolutePosition, c.AbsoluteSize
-                if mouse.X >= p.X and mouse.X <= p.X + s.X and mouse.Y >= p.Y and mouse.Y <= p.Y + s.Y then
+                if mx >= p.X and mx <= p.X + s.X and my >= p.Y and my <= p.Y + s.Y then
                     inside = true
                     break
                 end
@@ -2003,6 +2076,7 @@ local function buildUI()
         if i.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if UserInputService:GetFocusedTextBox() then return end
         if processed then return end
+        if keySwallowed then keySwallowed = false; return end
 
         local key = i.KeyCode.Name
         if key == S.ui.keys.menu then
@@ -2019,7 +2093,10 @@ local function buildUI()
     end)
 
     closeBtn.MouseButton1Click:Connect(toggleMenu)
-    unloadBtn.MouseButton1Click:Connect(function() getgenv().UrbanSys.unload() end)
+    unloadBtn.MouseButton1Click:Connect(function()
+        local h = getgenv and getgenv().UrbanSys
+        if h and h.unload then h.unload() end
+    end)
 
     setPage(pages[S.ui.page] and S.ui.page or "AIM")
     applyTheme(S.ui.themeIndex)
@@ -2057,6 +2134,16 @@ local function unload()
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     table.clear(conns)
     for plr, o in pairs(pool) do destroyPool(o); pool[plr] = nil end
+    table.clear(pool)
+    table.clear(tracks)
+    table.clear(paints)
+    table.clear(pages)
+    table.clear(pageButtons)
+    swatchHost, swatchCount = nil, 0
+    dragState = nil
+    menuOpen = true
+    closePopup()
+    if popupLayer then pcall(function() popupLayer:Destroy() end); popupLayer = nil end
     if ring then pcall(function() ring:Remove() end); ring = nil end
     if gui then pcall(function() gui:Destroy() end); gui = nil end
     if getgenv then getgenv().UrbanSys = nil end
@@ -2065,24 +2152,16 @@ end
 --=====================================================================
 -- boot
 --=====================================================================
-loadConfig()
-buildUI()
-
-RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 1, render)
-
-bind(Players.PlayerRemoving, function(plr)
-    local o = pool[plr]
-    if o then destroyPool(o); pool[plr] = nil end
-    tracks[plr.UserId] = nil
-end)
-
-if S.aim.enabled then setAim(true) end
-
 getgenv().UrbanSys = {
-    gui = gui,
+    gui = nil,
     unload = unload,
     show = showMenu,
-    hide = function() if gui then gui.Enabled = false; S.ui.hidden = true end end,
+    hide = function()
+        if not gui then return end
+        menuOpen = false
+        gui.Enabled = false
+        S.ui.hidden = true
+    end,
     setPage = setPage,
     state = S,
     themes = THEMES,
@@ -2098,6 +2177,29 @@ getgenv().UrbanSys = {
         return #THEMES
     end,
 }
+
+local ok, err = pcall(function()
+    loadConfig()
+    buildUI()
+end)
+
+if not ok then
+    warn("[urban.sys] boot failed: " .. tostring(err))
+    pcall(unload)
+    return
+end
+
+getgenv().UrbanSys.gui = gui
+
+RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 1, render)
+
+bind(Players.PlayerRemoving, function(plr)
+    local o = pool[plr]
+    if o then destroyPool(o); pool[plr] = nil end
+    tracks[plr.UserId] = nil
+end)
+
+if S.aim.enabled then setAim(true) end
 
 if gameMatches() then
     toast("urban.sys ready", C.ok)
