@@ -1250,6 +1250,14 @@ loadConfig()
 buildUI()
 renderConn = RunService.RenderStepped:Connect(tick)
 
+-- S.aim.enabled can come back true from a saved config; hooks are otherwise only installed
+-- from the toggle/hotkey callbacks, so a cold boot with it already on needs this or silent aim
+-- stays dead until toggled off and on once.
+if S.aim.enabled then
+    installHook()
+    installMouseHook()
+end
+
 Players.PlayerRemoving:Connect(function(plr)
     local o = pool[plr]
     if o then
