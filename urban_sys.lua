@@ -1,6 +1,6 @@
 --!nocheck
 --=====================================================================
---  URBAN.SYS  v3.3
+--  URBAN.SYS  v3.4
 --  silent aim / camera aim · esp suite · tabbed shell
 --  aim base: "Silent aim open source" by reflexscriptt
 --=====================================================================
@@ -117,7 +117,7 @@ local S = {
         remember = true,
         pos = nil,
         size = nil,
-        keys = { aim = "RightShift", menu = "Insert" },
+        keys = { aim = "RightShift", menu = "LeftAlt" },
     },
 }
 
@@ -248,7 +248,7 @@ local function validate()
     if not table.find(BOX_STYLES, S.esp.boxStyle) then S.esp.boxStyle = "Full" end
     if not THEMES[S.ui.themeIndex] then S.ui.themeIndex = 1 end
     if not (Enum.KeyCode[S.ui.keys.aim]) then S.ui.keys.aim = "RightShift" end
-    if not (Enum.KeyCode[S.ui.keys.menu]) then S.ui.keys.menu = "Insert" end
+    if not (Enum.KeyCode[S.ui.keys.menu]) or S.ui.keys.menu == "Insert" then S.ui.keys.menu = "LeftAlt" end
     S.ui.pos = vec2Field(S.ui.pos)
     S.ui.size = vec2Field(S.ui.size)
     S.ui.scale = num(S.ui.scale, 1)
@@ -943,7 +943,7 @@ local dragState
 local menuOpen = true
 local keySwallowed = false
 
-local DEFAULT_HINT = "Insert — menu · aim key rebindable in SETTINGS"
+local DEFAULT_HINT = "Alt — menu · aim key rebindable in SETTINGS"
 
 local function bind(sig, fn)
     local c = sig:Connect(fn)
@@ -1323,8 +1323,8 @@ local function keybind(parent, label, get, set)
         paint()
     end)
 
-    bind(UserInputService.InputBegan, function(i, processed)
-        if not capturing or processed then return end
+    bind(UserInputService.InputBegan, function(i)
+        if not capturing then return end
         if i.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if i.KeyCode == Enum.KeyCode.Unknown then return end
         capturing = false
@@ -1571,7 +1571,7 @@ local function buildUI()
         TextSize = 9,
         TextXAlignment = Enum.TextXAlignment.Left,
         TextColor3 = C.dim,
-        Text = "v3.3",
+        Text = "v3.4",
         Parent = header,
     })
     paints[#paints + 1] = function() ver.TextColor3 = C.dim end
@@ -2057,7 +2057,7 @@ local function buildUI()
         end
     end)
 
-    bind(UserInputService.InputBegan, function(i, processed)
+    bind(UserInputService.InputBegan, function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 and popupLayer and #popupLayer:GetChildren() > 0 then
             local m = UserInputService:GetMouseLocation()
             local inset = GuiService:GetGuiInset()
@@ -2075,7 +2075,6 @@ local function buildUI()
 
         if i.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if UserInputService:GetFocusedTextBox() then return end
-        if processed then return end
         if keySwallowed then keySwallowed = false; return end
 
         local key = i.KeyCode.Name
