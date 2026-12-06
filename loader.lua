@@ -46,9 +46,11 @@ Players.PlayerRemoving:Connect(function(p) ESP.removePlayer(p) end)
 for _, p in ipairs(Players:GetPlayers()) do ESP.addPlayer(p) end
 
 ------------------------------------------------------------------------
--- Render loop
+-- Render loop — binds AFTER Roblox's camera script so our CFrame sticks
 ------------------------------------------------------------------------
-local renderConn = RunService.RenderStepped:Connect(function()
+local RENDER_NAME = "HE_Main"
+
+RunService:BindToRenderStep(RENDER_NAME, Enum.RenderPriority.Camera.Value + 1, function()
     local cam          = workspace.CurrentCamera
     local screenCenter = cam.ViewportSize / 2
 
@@ -62,7 +64,7 @@ end)
 -- Cleanup
 ------------------------------------------------------------------------
 _G.HE_Cleanup = function()
-    renderConn:Disconnect()
+    RunService:UnbindFromRenderStep(RENDER_NAME)
     Aimbot.teardown()
     ESP.freeAll()
     UI.cleanup()
