@@ -52,11 +52,13 @@ return function(CFG, LocalPlayer)
     -- Silent aim: redirect raycasts toward aimTarget
     ----------------------------------------------------------------
     local function redirectRay(origin, direction)
-        if not CFG.silentAimEnabled then return origin, direction end
-        local t = aimTarget
-        if not t or not t.Parent then return origin, direction end
-        return origin, (t.Position - origin).Unit * direction.Magnitude
-    end
+    -- masterEnabled is not in this module's scope; aimTarget is already nil
+    -- when master is off (resolveTarget handles that). Check only what we have.
+    if not CFG.silentAimEnabled then return origin, direction end
+    local t = aimTarget
+    if not t or not t.Parent then return origin, direction end
+    return origin, (t.Position - origin).Unit * direction.Magnitude
+end
 
     local function setupSilentAim()
         if type(hookfunction) ~= "function" or type(newcclosure) ~= "function" then
