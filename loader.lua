@@ -1,19 +1,17 @@
 -- ============================================================
--- [HE] Loader  —  place in executor workspace root; execute this
--- Requires folder:  HE/  with config.lua, esp.lua, aimbot.lua, ui.lua
+-- [HE] Loader — HTTP edition
+-- Execute in your executor:
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/d0tn3tee/urban-reload/refs/heads/main/loader.lua"))()
 -- ============================================================
 
-assert(type(readfile) == "function",
-    "[HE] readfile unavailable — executor is not UNC-compatible")
-
-local FOLDER = "HE"
+local BASE = "https://raw.githubusercontent.com/d0tn3tee/urban-reload/refs/heads/main/HE/"
 
 local function load(name)
-    local path = FOLDER .. "/" .. name
-    local ok, content = pcall(readfile, path)
-    assert(ok and type(content) == "string",
-        string.format("[HE] Cannot read '%s' — verify HE/ is in your executor workspace", path))
-    local fn, err = loadstring(content, "@" .. name)   -- @name surfaces correct file in traces
+    local url = BASE .. name
+    local ok, content = pcall(game.HttpGet, game, url)
+    assert(ok and type(content) == "string" and #content > 0,
+        string.format("[HE] Failed to fetch '%s' — check the file exists on main branch\nError: %s", name, tostring(content)))
+    local fn, err = loadstring(content, "@" .. name)
     assert(fn, string.format("[HE] Parse error in '%s': %s", name, tostring(err)))
     return fn()
 end
@@ -29,7 +27,6 @@ local CFG    = load("config.lua")
 local ESP    = load("esp.lua")(CFG, LocalPlayer)
 local Aimbot = load("aimbot.lua")(CFG, LocalPlayer)
 
--- masterEnabled: single source of truth, lives here
 local masterEnabled = true
 
 local UI = load("ui.lua")(CFG, {
@@ -55,10 +52,10 @@ local renderConn = RunService.RenderStepped:Connect(function()
     local cam          = workspace.CurrentCamera
     local screenCenter = cam.ViewportSize / 2
 
-    Aimbot.resolveTarget(masterEnabled, screenCenter, cam)  -- 1. resolve target once
-    ESP.updateAll(masterEnabled, cam)                        -- 2. draw ESP
-    Aimbot.tick()                                            -- 3. camera lerp (aimbot mode)
-    Aimbot.updateFovCircle(masterEnabled, screenCenter)      -- 4. draw FOV ring
+    Aimbot.resolveTarget(masterEnabled, screenCenter, cam)
+    ESP.updateAll(masterEnabled, cam)
+    Aimbot.tick()
+    Aimbot.updateFovCircle(masterEnabled, screenCenter)
 end)
 
 ------------------------------------------------------------------------
@@ -66,9 +63,9 @@ end)
 ------------------------------------------------------------------------
 _G.HE_Cleanup = function()
     renderConn:Disconnect()
-    Aimbot.teardown()   -- unhooks raycasts, removes fovCircle Drawing
-    ESP.freeAll()       -- removes all Drawing objects
-    UI.cleanup()        -- disconnects UIS connections, destroys ScreenGui
+    Aimbot.teardown()
+    ESP.freeAll()
+    UI.cleanup()
     print("[HE] Unloaded.")
 end
 
