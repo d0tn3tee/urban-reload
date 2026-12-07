@@ -24,7 +24,7 @@ return {
     silentAimEnabled = false,
     aimbotKey        = Enum.KeyCode.Q,
     aimbotFov        = 150,
-    aimbotSmooth     = 0.15,
+    aimbotSmooth     = 0.07,
     targetPart       = "Head",
     showFovCircle    = true,
     fovColor         = Color3.fromRGB(255, 255, 255),
