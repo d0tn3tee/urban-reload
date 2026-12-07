@@ -365,7 +365,9 @@ return function(CFG, callbacks)
     makeToggle("Silent Aim",      CFG.silentAimEnabled, function(v) CFG.silentAimEnabled = v end)
     makeToggle("Show FOV Circle", CFG.showFovCircle,    function(v) CFG.showFovCircle    = v end)
     makeSlider("FOV Radius (px)", 10,   500, CFG.aimbotFov,    5,    0, function(v) CFG.aimbotFov    = v end)
-    makeSlider("Smoothing",       0.01, 1.0, CFG.aimbotSmooth, 0.01, 2, function(v) CFG.aimbotSmooth = v end)
+    makeSlider("Smoothing", 0, 0.3, CFG.aimbotSmooth, 0.01, 2, function(v)
+        CFG.aimbotSmooth = v
+    end)
 
     ----------------------------------------------------------------
     -- Footer
