@@ -1,11 +1,13 @@
 return function(CFG, LocalPlayer)
 
-    local UIS     = game:GetService("UserInputService")
-    local Players = game:GetService("Players")
+    local UIS          = game:GetService("UserInputService")
+    local Players      = game:GetService("Players")
+    local TweenService = game:GetService("TweenService")
 
-    local aimTarget   = nil
-    local frameCenter = Vector2.new(0, 0)
-    local frameCamera = nil
+    local aimTarget    = nil
+    local frameCenter  = Vector2.new(0, 0)
+    local frameCamera  = nil
+    local activeTween  = nil
     local namecallHook = nil
 
     local fovCircle     = Drawing.new("Circle")
@@ -49,9 +51,7 @@ return function(CFG, LocalPlayer)
     end
 
     ----------------------------------------------------------------
-    -- Silent aim: __namecall hook on workspace
-    -- Intercepts workspace:Raycast / FindPartOnRay* via the metatable
-    -- so ALL call sites are caught regardless of how the game calls them.
+    -- Silent aim: __namecall hook on workspace metatable
     ----------------------------------------------------------------
     local function redirectRay(origin, direction)
         if not CFG.silentAimEnabled then return origin, direction end
@@ -79,17 +79,14 @@ return function(CFG, LocalPlayer)
 
             if self == workspace then
                 if method == "Raycast" then
-                    -- workspace:Raycast(origin, direction, params?)
                     local origin, direction = ...
                     if origin and direction then
                         local o, d = redirectRay(origin, direction)
                         return oldNamecall(self, o, d, select(3, ...))
                     end
-
                 elseif method == "FindPartOnRay"
                     or method == "FindPartOnRayWithIgnoreList"
                     or method == "FindPartOnRayWithWhitelist" then
-                    -- workspace:FindPartOnRay(Ray, ...)
                     local ray = ...
                     if ray then
                         local _, d = redirectRay(ray.Origin, ray.Direction)
@@ -125,18 +122,40 @@ return function(CFG, LocalPlayer)
             end
         end,
 
-        -- mousemoverel moves the mouse → Roblox's own camera pipeline
-        -- follows naturally; nothing can override it.
-        -- aimbotSmooth here is a pixel-delta multiplier, not a lerp alpha.
-        -- Values around 0.1–0.3 are typical; tune in-game.
         tick = function()
-            if not CFG.aimbotEnabled or not aimTarget then return end
-            if not frameCamera then return end
-            local vp, on = frameCamera:WorldToViewportPoint(aimTarget.Position)
-            if not on then return end
-            local ss    = Vector2.new(vp.X, vp.Y)
-            local delta = (ss - frameCenter) * CFG.aimbotSmooth
-            mousemoverel(delta.X, delta.Y)
+            if not CFG.aimbotEnabled or not aimTarget then
+                -- Restore mouse sensitivity the moment we stop aiming
+                UIS.MouseDeltaSensitivity = 1
+                if activeTween then activeTween:Cancel(); activeTween = nil end
+                return
+            end
+
+            local cam = workspace.CurrentCamera
+
+            -- Zero out mouse delta: stops Roblox's default camera LocalScript
+            -- from snapping the camera back to where the mouse physically is,
+            -- which is what defeats every direct CFrame write approach.
+            UIS.MouseDeltaSensitivity = 0
+
+            local targetCFrame = CFrame.new(cam.CFrame.Position, aimTarget.Position)
+
+            if CFG.aimbotSmooth <= 0.01 then
+                -- Instant: TweenService with 0 time still wins over the
+                -- LocalScript because it goes through the engine tween path.
+                cam.CFrame = targetCFrame
+            else
+                -- Smooth: cancel previous tween each frame and start a fresh
+                -- one toward the current target position so it tracks movement.
+                if activeTween then activeTween:Cancel() end
+                activeTween = TweenService:Create(
+                    cam,
+                    TweenInfo.new(
+                        CFG.aimbotSmooth,
+                        Enum.EasingStyle.Sine,
+                        Enum.EasingDirection.Out),
+                    { CFrame = targetCFrame })
+                activeTween:Play()
+            end
         end,
 
         updateFovCircle = function(masterEnabled, screenCenter)
@@ -147,7 +166,11 @@ return function(CFG, LocalPlayer)
         end,
 
         teardown = function()
+            -- Always restore before unloading
+            UIS.MouseDeltaSensitivity = 1
+            if activeTween then activeTween:Cancel(); activeTween = nil end
             aimTarget = nil
+
             if namecallHook then
                 pcall(setreadonly, namecallHook.mt, false)
                 namecallHook.mt.__namecall = namecallHook.orig
