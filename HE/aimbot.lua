@@ -2,31 +2,46 @@
 -- [HE] aimbot.lua
 -- Factory: (CFG, LocalPlayer) -> { resolveTarget, tick, updateFovCircle, teardown }
 --
--- Camera strategy: the PlayerModule camera script reassigns
--- camera.CFrame every frame at RenderPriority.Camera (200). Our loop is
--- bound one priority above it (201), so a DIRECT assignment survives the
--- frame. TweenService does NOT survive: it interpolates on Heartbeat, which
--- runs before RenderStepped, so the camera script wipes the tween's write
--- before the frame is ever drawn. Smoothing is therefore done by hand here
--- against our own persistent rotation state, driven by the frame's dt.
+-- Camera strategy: direct CFrame write at a very late render priority, with
+-- manual dt-based smoothing. TweenService is deliberately NOT used: tween
+-- interpolation happens on Heartbeat, before RenderStepped, so the camera
+-- script wipes it before the frame renders.
+--
+-- Self-healing: if the camera keeps getting rewritten by something else
+-- between frames, the module logs it and falls back to mousemoverel.
+-- Set _G.HE_Debug = true for verbose output.
 -- ============================================================
 
 return function(CFG, LocalPlayer)
 
-    local UIS          = game:GetService("UserInputService")
-    local Players      = game:GetService("Players")
+    local UIS     = game:GetService("UserInputService")
+    local Players = game:GetService("Players")
 
-    local aimTarget     = nil
-    local frameCamera   = nil
-    local smoothRot     = nil
-    local wasAiming     = false
-    local namecallHook  = nil
+    local aimTarget       = nil
+    local frameCamera     = nil
+    local smoothRot       = nil
+    local wasAiming       = false
+    local namecallHook    = nil
     local suppressRedirect = false
 
     local AIM_KEY = CFG.aimbotKey or Enum.KeyCode.Q
 
+    -- overwrite detection / fallback
+    local lastWritten   = nil
+    local overwriteHits = 0
+    local useMouseRel   = false
+    local lastDbg       = 0
+
+    local function dbg(...)
+        if not _G.HE_Debug then return end
+        local now = os.clock()
+        if now - lastDbg < 0.5 then return end
+        lastDbg = now
+        print("[HE][dbg]", ...)
+    end
+
     ----------------------------------------------------------------
-    -- FOV circle (guarded: never let a missing Drawing API kill the module)
+    -- FOV circle
     ----------------------------------------------------------------
     local fovCircle = nil
     do
@@ -34,11 +49,11 @@ return function(CFG, LocalPlayer)
         if ok and circle then
             fovCircle = circle
             pcall(function()
-                fovCircle.NumSides  = 64
-                fovCircle.Thickness = CFG.fovThickness or 1
-                fovCircle.Filled    = false
+                fovCircle.NumSides     = 64
+                fovCircle.Thickness    = CFG.fovThickness or 1
+                fovCircle.Filled       = false
                 fovCircle.Transparency = 1
-                fovCircle.Visible   = false
+                fovCircle.Visible      = false
             end)
         else
             warn("[HE] Drawing API unavailable — FOV circle disabled")
@@ -46,7 +61,7 @@ return function(CFG, LocalPlayer)
     end
 
     ----------------------------------------------------------------
-    -- Wall check setup
+    -- Wall check
     ----------------------------------------------------------------
     local wallParams = RaycastParams.new()
     wallParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -68,19 +83,15 @@ return function(CFG, LocalPlayer)
         return mine ~= nil and mine == player.Team
     end
 
-    -- Performed with redirects suppressed so the silent-aim hook does not
-    -- bend our line-of-sight rays toward the previous frame's target.
     local function hasLineOfSight(part, camera)
         if not CFG.aimbotWallCheck then return true end
         local myChar = LocalPlayer.Character
         wallParams.FilterDescendantsInstances = myChar and { myChar } or {}
 
-        local origin = camera.CFrame.Position
-        local dir    = part.Position - origin
-
         local prev = suppressRedirect
         suppressRedirect = true
-        local res = workspace:Raycast(origin, dir, wallParams)
+        local res = workspace:Raycast(
+            camera.CFrame.Position, part.Position - camera.CFrame.Position, wallParams)
         suppressRedirect = prev
 
         if res == nil then return true end
@@ -105,16 +116,12 @@ return function(CFG, LocalPlayer)
                             camera.WorldToViewportPoint, camera, part.Position)
 
                         if ok and on then
-                            local screenDist = (Vector2.new(vp.X, vp.Y) - screenCenter).Magnitude
-                            local worldDist  = (part.Position - camera.CFrame.Position).Magnitude
+                            local sd = (Vector2.new(vp.X, vp.Y) - screenCenter).Magnitude
+                            local wd = (part.Position - camera.CFrame.Position).Magnitude
 
-                            if screenDist < fov
-                            and screenDist < bestDist
-                            and worldDist <= maxDist then
-                                -- only pay for a raycast when this candidate
-                                -- would actually replace the current best
+                            if sd < fov and sd < bestDist and wd <= maxDist then
                                 if hasLineOfSight(part, camera) then
-                                    bestDist = screenDist
+                                    bestDist = sd
                                     best     = part
                                 end
                             end
@@ -128,22 +135,18 @@ return function(CFG, LocalPlayer)
     end
 
     ----------------------------------------------------------------
-    -- Silent aim: __namecall hook
+    -- Silent aim
     ----------------------------------------------------------------
     local function redirectRay(origin, direction)
         if suppressRedirect or not CFG.silentAimEnabled then
             return origin, direction
         end
-
         local t = aimTarget
         if not t or not t.Parent then return origin, direction end
 
         local delta = t.Position - origin
         if delta.Magnitude < 1e-3 then return origin, direction end
 
-        -- Point at the target and never shorten the ray: if the target is
-        -- farther away than the caller's original length, the old version
-        -- fell short and missed.
         return origin, delta.Unit * math.max(direction.Magnitude, delta.Magnitude)
     end
 
@@ -152,8 +155,7 @@ return function(CFG, LocalPlayer)
         or type(setreadonly)       ~= "function"
         or type(getnamecallmethod) ~= "function"
         or type(newcclosure)       ~= "function" then
-            warn("[HE] Silent aim requires getrawmetatable/setreadonly/" ..
-                 "getnamecallmethod/newcclosure — not available on this executor")
+            warn("[HE] Silent aim: executor lacks hooking functions")
             return
         end
 
@@ -190,7 +192,6 @@ return function(CFG, LocalPlayer)
                     end
                 end
             end
-
             return oldNamecall(self, ...)
         end)
 
@@ -205,14 +206,15 @@ return function(CFG, LocalPlayer)
     end
 
     ----------------------------------------------------------------
-    -- Aiming state
+    -- State
     ----------------------------------------------------------------
     local function stopAiming()
         if wasAiming then
             wasAiming = false
             UIS.MouseDeltaSensitivity = 1
         end
-        smoothRot = nil
+        smoothRot   = nil
+        lastWritten = nil
     end
 
     ----------------------------------------------------------------
@@ -221,7 +223,6 @@ return function(CFG, LocalPlayer)
     return {
         resolveTarget = function(masterEnabled, screenCenter, camera)
             frameCamera = camera or workspace.CurrentCamera
-
             local cam = frameCamera
             if not cam then
                 aimTarget = nil
@@ -234,14 +235,15 @@ return function(CFG, LocalPlayer)
                         and keyDown
                         and (CFG.aimbotEnabled or CFG.silentAimEnabled)
 
-            if wantAim then
-                aimTarget = findTarget(screenCenter, cam)
-            else
-                aimTarget = nil
+            aimTarget = wantAim and findTarget(screenCenter, cam) or nil
+
+            if aimTarget then
+                dbg("acquired:", aimTarget:GetFullName())
+            elseif wantAim then
+                dbg("aiming, no target in FOV")
             end
         end,
 
-        -- dt is the render step's deltaTime, forwarded by the loader.
         tick = function(dt)
             dt = dt or (1 / 60)
 
@@ -253,12 +255,52 @@ return function(CFG, LocalPlayer)
             local cam = frameCamera or workspace.CurrentCamera
             if not cam then return end
 
+            ------------------------------------------------------
+            -- Did anything overwrite us since last frame?
+            ------------------------------------------------------
+            if wasAiming and lastWritten then
+                local drift = (cam.CFrame.LookVector - lastWritten.LookVector).Magnitude
+                if drift > 0.02 then
+                    overwriteHits = overwriteHits + 1
+                    if overwriteHits == 20 and not useMouseRel then
+                        if type(mousemoverel) == "function" then
+                            useMouseRel = true
+                            print("[HE] Camera is being overwritten — switching to mousemoverel")
+                        else
+                            warn("[HE] Camera overwritten and mousemoverel unavailable")
+                        end
+                    end
+                end
+            end
+
+            ------------------------------------------------------
+            -- mousemoverel fallback path
+            ------------------------------------------------------
+            if useMouseRel then
+                if not wasAiming then
+                    wasAiming = true
+                    UIS.MouseDeltaSensitivity = 1
+                end
+                local vp, on = cam:WorldToViewportPoint(aimTarget.Position)
+                if on then
+                    local center = cam.ViewportSize / 2
+                    local d = Vector2.new(vp.X, vp.Y) - center
+                    local gain = math.clamp(
+                        dt / math.max(CFG.aimbotSmooth, 1e-4), 0, 1)
+                    mousemoverel(d.X * gain, d.Y * gain)
+                end
+                dbg("mousemoverel mode")
+                return
+            end
+
+            ------------------------------------------------------
+            -- Direct CFrame path
+            ------------------------------------------------------
             if not wasAiming then
-                wasAiming = true
-                smoothRot = nil
-                -- Stops the camera module's mouse-driven rotation so it stops
-                -- re-writing a stale orientation underneath us.
+                wasAiming   = true
+                smoothRot   = nil
                 UIS.MouseDeltaSensitivity = 0
+                dbg("camera type:", tostring(cam.CameraType))
             end
 
             local origin = cam.CFrame.Position
@@ -266,7 +308,6 @@ return function(CFG, LocalPlayer)
             local dir    = target - origin
             if dir.Magnitude < 1e-3 then return end
 
-            -- Avoid the degenerate roll when looking near-vertically.
             local up = (math.abs(dir.Unit.Y) > 0.999) and Vector3.zAxis or Vector3.yAxis
             local targetCFrame = CFrame.lookAt(origin, target, up)
 
@@ -274,13 +315,13 @@ return function(CFG, LocalPlayer)
                 cam.CFrame = targetCFrame
                 smoothRot  = nil
             else
-                -- Exponential smoothing on rotation only; position is pinned
-                -- to the live camera origin so movement does not lag.
                 smoothRot = smoothRot or cam.CFrame.Rotation
                 local alpha = 1 - math.exp(-dt / math.max(CFG.aimbotSmooth, 1e-4))
                 smoothRot = smoothRot:Lerp(targetCFrame.Rotation, math.clamp(alpha, 0, 1))
                 cam.CFrame = CFrame.new(origin) * smoothRot
             end
+
+            lastWritten = cam.CFrame
         end,
 
         updateFovCircle = function(masterEnabled, screenCenter)
@@ -295,7 +336,7 @@ return function(CFG, LocalPlayer)
 
         teardown = function()
             stopAiming()
-            aimTarget = nil
+            aimTarget   = nil
             frameCamera = nil
 
             if namecallHook then
